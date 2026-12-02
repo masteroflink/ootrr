@@ -87,6 +87,9 @@ pub fn spec(d: &Data, over: &[(&str, &str)]) -> Res<Spec> {
     if crate::flow_extra::potion::wanted(over) {
         crate::flow_extra::potion::apply(&mut files)?;
     }
+    if crate::shovel::logic::wanted(over) {
+        crate::shovel::logic::apply(&mut files)?;
+    }
     s.regions.extend(unique(files));
     Ok(s)
 }
