@@ -23,6 +23,8 @@ pub const NAME: &str = "TBox_Shovel";
 pub const LOOK: &str = "Land_GerudoValley_TentProp_B_06";
 pub const TEXT: &str = "You found the Shovel! Grottos are open to you now.";
 pub const LABEL: &str = "Shovel";
+pub const SCALE: f32 = 0.35;
+pub const SCALE_KEY: &str = "DebugModelScale";
 
 pub fn model_file(look: &str) -> String {
     format!("Component/ModelInfo/{look}.engine__component__ModelInfo.bgyml")
@@ -37,11 +39,13 @@ pub fn model_of(raw: &[u8], look: &str) -> Res<Option<Vec<u8>>> {
     Ok(sarc::get(&es, &model_file(look)).map(|e| e.data.clone()))
 }
 
-pub fn clone_pack(raw: &[u8], quiet: &[u8], model: &[u8]) -> Res<Vec<u8>> {
-    clone_as(raw, quiet, model, LOOK)
+pub fn scaled(model: &[u8]) -> Res<Vec<u8>> {
+    let mut y: Byml = Byml::parse(model)?;
+    y.root.set(SCALE_KEY, Node::Map(["X", "Y", "Z"].iter().map(|k| (k.to_string(), Node::F32(SCALE))).collect()));
+    y.write()
 }
 
-pub fn clone_as(raw: &[u8], quiet: &[u8], model: &[u8], look: &str) -> Res<Vec<u8>> {
+pub fn clone_pack(raw: &[u8], quiet: &[u8], model: &[u8]) -> Res<Vec<u8>> {
     let mut es: Vec<sarc::Entry> = sarc::parse(raw)?;
     let from: String = actor_file(CONTENT);
     let mut y: Byml = Byml::parse(&sarc::get(&es, &from).ok_or_else(|| E::Msg(format!("shovel: {CONTENT} has no actor parameter file")))?.data)?;
@@ -49,14 +53,14 @@ pub fn clone_as(raw: &[u8], quiet: &[u8], model: &[u8], look: &str) -> Res<Vec<u
     if c.get(POUCH_REF).and_then(Node::as_str) != Some(local(RUPEE_POUCH).as_str()) {
         return Err(E::Msg(format!("shovel: {CONTENT} does not name {RUPEE_POUCH}, the game files differ")));
     }
-    let m: String = model_file(look);
+    let m: String = model_file(NAME);
     c.set(NAME_REF, Node::Str(own_name_ref(NAME)));
     c.set(POUCH_REF, Node::Str(local(&pouch_file(NAME))));
     c.set(MODEL_REF, Node::Str(local(&m)));
     es.retain(|e| e.name != from && e.name != RUPEE_POUCH);
     sarc::set(&mut es, &actor_file(NAME), y.write()?);
     sarc::set(&mut es, &pouch_file(NAME), crate::slice::silver_box::pouch(quiet, NAME)?);
-    sarc::set(&mut es, &m, model.to_vec());
+    sarc::set(&mut es, &m, scaled(model)?);
     sarc::write(&es)
 }
 
@@ -131,16 +135,15 @@ pub fn stage(rf: &mut Romfs, base: &P) -> Res<&'static str> {
     let vanilla: Vec<u8> = rf.zs.decompress(&vz)?;
     let peers: Vec<(String, usize)> = sarc::parse(&vanilla)?.into_iter().map(|e| (e.name, e.data.len())).collect();
     let quiet: Vec<u8> = quiet_of(&rf.read_zs(&pack_of(QUIET))?)?;
-    let raw: Vec<u8> = clone_as(&vanilla, &quiet, &model, look)?;
+    let raw: Vec<u8> = clone_pack(&vanilla, &quiet, &model)?;
     let es: Vec<sarc::Entry> = sarc::parse(&raw)?;
     for path in fresh() {
         let len: usize = sarc::get(&es, &path).map(|e| e.data.len()).ok_or_else(|| E::Msg(format!("shovel: {NAME} lacks {path}")))?;
         rst.set_size(&path, file_size(&rst, &peers, &path, len)?)?;
     }
-    let m: String = model_file(look);
-    if rst.get(&m).is_none() {
-        rst.set_size(&m, file_size(&rst, &peers, &m, model.len())?)?;
-    }
+    let m: String = model_file(NAME);
+    let len: usize = sarc::get(&es, &m).map(|e| e.data.len()).ok_or_else(|| E::Msg(format!("shovel: {NAME} lacks {m}")))?;
+    rst.set_size(&m, file_size(&rst, &peers, &m, len)?)?;
     rst.set_size(&pack_of(NAME), pack_size(raw.len())?)?;
     write(base, &pack_of(NAME), &raw, zs::dict_of(&vz))?;
     add_rows(&mut tables, look)?;
@@ -168,7 +171,7 @@ pub fn check(rf: &mut Romfs, base: &P, look: &str) -> Res<()> {
     let y: Byml = Byml::parse(&sarc::get(&es, &actor_file(NAME)).ok_or_else(|| E::Msg(format!("shovel: {NAME} has no actor parameter file")))?.data)?;
     let c: Option<&Node> = y.root.get("Components");
     let text = |k: &str| c.and_then(|c| c.get(k)).and_then(Node::as_str).map(str::to_string);
-    let m: String = model_file(look);
+    let m: String = model_file(NAME);
     if text(MODEL_REF) != Some(local(&m)) || sarc::get(&es, &m).is_none() || rst.get(&m).is_none() {
         return Err(E::Msg(format!("shovel: {NAME} does not show the {look} model")));
     }
@@ -267,9 +270,8 @@ mod tests {
     }
 
     fn model(rf: &mut Romfs) -> Vec<u8> {
-        let from: &str = LOOK;
-        let es: Vec<sarc::Entry> = sarc::parse(&rf.read_zs(&pack_of(from)).unwrap()).unwrap();
-        es.iter().find(|e| e.name.starts_with("Component/ModelInfo/")).map(|e| e.data.clone()).unwrap_or_else(|| panic!("{from} has no model info"))
+        let es: Vec<sarc::Entry> = sarc::parse(&rf.read_zs(&pack_of(LOOK)).unwrap()).unwrap();
+        sarc::get(&es, &model_file(LOOK)).map(|e| e.data.clone()).unwrap_or_else(|| panic!("{LOOK} has no model info"))
     }
 
     fn components(es: &[sarc::Entry]) -> Node {
@@ -297,13 +299,76 @@ mod tests {
         assert_eq!(text(&c, POUCH_REF), local(&pouch_file(NAME)));
         let mref: &str = text(&c, MODEL_REF);
         let mpath: &str = mref.strip_prefix('?').unwrap_or_else(|| panic!("{mref}"));
-        assert_eq!(sarc::get(&es, mpath).map(|e| &e.data), Some(&m), "{mpath}");
+        assert_eq!(mpath, model_file(NAME));
+        assert!(sarc::get(&es, mpath).is_some(), "{mpath}");
+        assert!(sarc::get(&es, &model_file(LOOK)).is_none());
         let p: Byml = Byml::parse(&sarc::get(&es, &pouch_file(NAME)).unwrap().data).unwrap();
         assert_eq!(p.root.get(POUCH_ACTOR).and_then(Node::as_str), Some(work(&actor_file(NAME)).as_str()));
         assert_eq!(p.root.get(SPECIAL), Some(&Node::U32(crate::flags::hash_name(rows::QUIET_DEAL))));
         for k in RUPEE_PARAM {
             assert!(p.root.get(k).is_none(), "{k}");
         }
+    }
+
+    fn scaled(n: &Node) {
+        let s: &Node = n.get("DebugModelScale").unwrap_or_else(|| panic!("no DebugModelScale"));
+        for k in ["X", "Y", "Z"] {
+            assert_eq!(s.get(k), Some(&Node::F32(SCALE)), "{k}");
+        }
+    }
+
+    fn pairs(n: &Node) -> Vec<(String, Node)> {
+        match n {
+            Node::Map(v) => v.clone(),
+            _ => panic!("not a map"),
+        }
+    }
+
+    #[test]
+    fn clone_pack_scales_a_model_info_that_has_no_scale() {
+        let Some(r) = root() else { return };
+        let mut rf: Romfs = Romfs::open(&r).unwrap();
+        let raw: Vec<u8> = rf.read_zs(&pack_of(GREEN)).unwrap();
+        let quiet: Vec<u8> = quiet_of(&rf.read_zs(&pack_of(QUIET)).unwrap()).unwrap();
+        let mut y: Byml = Byml::parse(&model(&mut rf)).unwrap();
+        y.root.remove("DebugModelScale");
+        assert!(y.root.get("DebugModelScale").is_none());
+        let m: Vec<u8> = y.write().unwrap();
+        let es: Vec<sarc::Entry> = sarc::parse(&clone_pack(&raw, &quiet, &m).unwrap()).unwrap();
+        assert!(sarc::get(&es, &model_file(LOOK)).is_none());
+        let got: Byml = Byml::parse(&sarc::get(&es, &model_file(NAME)).unwrap_or_else(|| panic!("no {}", model_file(NAME))).data).unwrap();
+        scaled(&got.root);
+        for (k, v) in pairs(&y.root) {
+            assert_eq!(got.root.get(&k), Some(&v), "{k}");
+        }
+        assert_eq!(pairs(&got.root).len(), pairs(&y.root).len() + 1);
+    }
+
+    #[test]
+    fn a_built_mod_scales_the_shovel_model_and_sizes_its_model_info() {
+        let Some(r) = root() else { return };
+        let (_, b): (Generated, Built) = built(&r, "shvd", "shovel build d");
+        let romfs: PB = b.root.join("romfs");
+        let mut rf: Romfs = Romfs::open(&r).unwrap();
+        let game: Byml = Byml::parse(&model(&mut rf)).unwrap();
+        let raw: Vec<u8> = rf.zs.decompress(&fs::read(romfs.join(pack_of(NAME))).unwrap()).unwrap();
+        let es: Vec<sarc::Entry> = sarc::parse(&raw).unwrap();
+        let mf: String = model_file(NAME);
+        assert!(sarc::get(&es, &model_file(LOOK)).is_none());
+        assert_eq!(text(&components(&es), MODEL_REF), local(&mf));
+        let data: Vec<u8> = sarc::get(&es, &mf).unwrap_or_else(|| panic!("no {mf}")).data.clone();
+        let got: Byml = Byml::parse(&data).unwrap();
+        scaled(&got.root);
+        for k in ["FmdbName", "ModelProjectName"] {
+            assert!(game.root.get(k).is_some(), "{k}");
+            assert_eq!(got.root.get(k), game.root.get(k), "{k}");
+        }
+        let rst: Rst = Rst::parse(&rf.zs.decompress(&fs::read(romfs.join(TABLE_PATH)).unwrap()).unwrap()).unwrap();
+        let size: u32 = rst.get(&mf).unwrap_or_else(|| panic!("no size entry for {mf}"));
+        assert!(size as usize >= data.len(), "{mf}: entry {size} < file {}", data.len());
+        let vanilla: Rst = crate::rsizetable::load(&mut rf).unwrap();
+        assert_eq!(rst.get(&model_file(LOOK)), vanilla.get(&model_file(LOOK)));
+        let _ = fs::remove_dir_all(top().join("shvd"));
     }
 
     fn names_msbt(rf: &mut Romfs) -> msbt::Msbt {
